@@ -16,12 +16,15 @@ type (
 	}
 )
 
+const maxDocumentBodySize = 10 << 20
+
 func HandleCreate(documentStore core.DocumentStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxDocumentBodySize)
 		data := new(bytes.Buffer)
 		_, err := io.Copy(data, r.Body)
 		if err != nil {
-			http.Error(w, "Failed to copy", http.StatusInternalServerError)
+			http.Error(w, "Request body is too large", http.StatusRequestEntityTooLarge)
 			return
 		}
 		id, err := documentStore.Create(r.Context(), &core.Document{Data: *data})

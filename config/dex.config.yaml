@@ -5,7 +5,7 @@ storage:
 
 web:
   http: 0.0.0.0:5556
-  allowedOrigins: ["*"]
+  allowedOrigins: ["{{ .Env.DEX_ALLOWED_ORIGIN }}"]
 
 logger:
   level: debug

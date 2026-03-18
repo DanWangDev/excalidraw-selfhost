@@ -3,23 +3,32 @@ package auth
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"excalidraw-complete/core"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/sirupsen/logrus"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/github"
+)
 
-	"encoding/hex"
-
-	"github.com/coreos/go-oidc/v3/oidc"
+const (
+	defaultSessionCookieName = "excalidraw_session"
+	githubStateCookieName    = "github_oauth_state"
+	oidcStateCookieName      = "oidc_state"
+	minJWTSecretLength       = 32
+	oauthStateTTL            = 10 * time.Minute
+	sessionDuration          = 7 * 24 * time.Hour
 )
 
 var (
@@ -45,7 +54,7 @@ type AppClaims struct {
 	Name      string `json:"name"`
 }
 
-// OIDCClaims represents the claims from OIDC token
+// OIDCClaims represents the claims from OIDC token.
 type OIDCClaims struct {
 	Email             string `json:"email"`
 	Name              string `json:"name"`
@@ -55,20 +64,28 @@ type OIDCClaims struct {
 }
 
 func InitAuth() {
+	jwtSecret = []byte(strings.TrimSpace(os.Getenv("JWT_SECRET")))
+	if len(jwtSecret) < minJWTSecretLength {
+		logrus.Fatalf("JWT_SECRET must be set to at least %d bytes", minJWTSecretLength)
+	}
+
 	oidcConfigured := os.Getenv("OIDC_ISSUER_URL") != "" && os.Getenv("OIDC_CLIENT_ID") != ""
 	githubConfigured := os.Getenv("GITHUB_CLIENT_ID") != "" && os.Getenv("GITHUB_CLIENT_SECRET") != ""
 
-	if oidcConfigured {
+	switch {
+	case oidcConfigured:
 		logrus.Info("Initializing OIDC authentication provider.")
-		initOIDC()
+		if err := initOIDC(); err != nil {
+			logrus.WithError(err).Fatal("Failed to initialize OIDC authentication provider")
+		}
 		loginHandler = HandleOIDCLogin
 		callbackHandler = HandleOIDCCallback
-	} else if githubConfigured {
+	case githubConfigured:
 		logrus.Info("Initializing GitHub authentication provider.")
 		initGitHub()
 		loginHandler = HandleGitHubLogin
 		callbackHandler = HandleGitHubCallback
-	} else {
+	default:
 		logrus.Warn("No authentication provider configured.")
 		dummyHandler := func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Authentication not configured", http.StatusInternalServerError)
@@ -76,27 +93,22 @@ func InitAuth() {
 		loginHandler = dummyHandler
 		callbackHandler = dummyHandler
 	}
-
-	jwtSecret = []byte(os.Getenv("JWT_SECRET"))
-	if len(jwtSecret) == 0 {
-		logrus.Warn("JWT_SECRET is not set. Authentication will not work.")
-	}
 }
 
 func HandleLogin(w http.ResponseWriter, r *http.Request) {
 	if loginHandler != nil {
 		loginHandler(w, r)
-	} else {
-		http.Error(w, "Authentication not configured", http.StatusInternalServerError)
+		return
 	}
+	http.Error(w, "Authentication not configured", http.StatusInternalServerError)
 }
 
 func HandleCallback(w http.ResponseWriter, r *http.Request) {
 	if callbackHandler != nil {
 		callbackHandler(w, r)
-	} else {
-		http.Error(w, "Authentication not configured", http.StatusInternalServerError)
+		return
 	}
+	http.Error(w, "Authentication not configured", http.StatusInternalServerError)
 }
 
 func initGitHub() {
@@ -113,22 +125,20 @@ func initGitHub() {
 	}
 }
 
-func initOIDC() {
+func initOIDC() error {
 	providerURL := os.Getenv("OIDC_ISSUER_URL")
 	clientID := os.Getenv("OIDC_CLIENT_ID")
 	clientSecret := os.Getenv("OIDC_CLIENT_SECRET")
 	redirectURL := os.Getenv("OIDC_REDIRECT_URL")
 
-	if providerURL == "" || clientID == "" || clientSecret == "" {
-		logrus.Warn("OIDC credentials are not set. OIDC authentication routes will not work.")
-		return
+	if providerURL == "" || clientID == "" || clientSecret == "" || redirectURL == "" {
+		return fmt.Errorf("OIDC_ISSUER_URL, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, and OIDC_REDIRECT_URL must be set")
 	}
 
 	var err error
 	oidcProvider, err = oidc.NewProvider(context.Background(), providerURL)
 	if err != nil {
-		logrus.Errorf("Failed to create OIDC provider: %s", err.Error())
-		return
+		return err
 	}
 
 	oidcOauthConfig = &oauth2.Config{
@@ -139,60 +149,55 @@ func initOIDC() {
 		Endpoint:     oidcProvider.Endpoint(),
 	}
 
-	logrus.Info("OIDC provider initialized")
-
 	verifier = oidcProvider.Verifier(&oidc.Config{
 		ClientID: clientID,
 	})
+
+	logrus.Info("OIDC provider initialized")
+	return nil
 }
 
-// Init function is deprecated, use InitAuth instead
+// Init is deprecated, use InitAuth instead.
 func Init() {
-	initGitHub()
-
-	jwtSecret = []byte(os.Getenv("JWT_SECRET"))
-
-	if githubOauthConfig.ClientID == "" || githubOauthConfig.ClientSecret == "" {
-		logrus.Warn("GitHub OAuth credentials are not set. Authentication routes will not work.")
-	}
-	if len(jwtSecret) == 0 {
-		logrus.Warn("JWT_SECRET is not set. Authentication routes will not work.")
-	}
-}
-
-func generateStateOauthCookie(w http.ResponseWriter) string {
-	b := make([]byte, 16)
-	rand.Read(b)
-	state := base64.URLEncoding.EncodeToString(b)
-	cookie := &http.Cookie{
-		Name:     "oauthstate",
-		Value:    state,
-		Expires:  time.Now().Add(10 * time.Minute),
-		HttpOnly: true,
-	}
-	http.SetCookie(w, cookie)
-	return state
+	InitAuth()
 }
 
 func HandleGitHubLogin(w http.ResponseWriter, r *http.Request) {
-	if githubOauthConfig.ClientID == "" {
+	if githubOauthConfig == nil || githubOauthConfig.ClientID == "" {
 		http.Error(w, "GitHub OAuth is not configured", http.StatusInternalServerError)
 		return
 	}
-	state := generateStateOauthCookie(w)
-	url := githubOauthConfig.AuthCodeURL(state)
-	http.Redirect(w, r, url, http.StatusTemporaryRedirect)
+
+	state, err := randomToken(16)
+	if err != nil {
+		http.Error(w, "Failed to generate OAuth state", http.StatusInternalServerError)
+		return
+	}
+
+	setCookie(w, newCookie(r, githubStateCookieName, state, time.Now().Add(oauthStateTTL), false))
+	http.Redirect(w, r, githubOauthConfig.AuthCodeURL(state), http.StatusTemporaryRedirect)
 }
 
 func HandleGitHubCallback(w http.ResponseWriter, r *http.Request) {
-	if githubOauthConfig.ClientID == "" {
+	if githubOauthConfig == nil || githubOauthConfig.ClientID == "" {
 		http.Error(w, "GitHub OAuth is not configured", http.StatusInternalServerError)
 		return
 	}
 
-	token, err := githubOauthConfig.Exchange(context.Background(), r.FormValue("code"))
+	if !validateStateCookie(w, r, githubStateCookieName) {
+		http.Error(w, "Invalid OAuth state", http.StatusUnauthorized)
+		return
+	}
+
+	code := r.FormValue("code")
+	if code == "" {
+		http.Error(w, "Missing OAuth code", http.StatusBadRequest)
+		return
+	}
+
+	token, err := githubOauthConfig.Exchange(context.Background(), code)
 	if err != nil {
-		logrus.Errorf("failed to exchange token: %s", err.Error())
+		logrus.WithError(err).Error("Failed to exchange GitHub OAuth token")
 		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 		return
 	}
@@ -200,7 +205,7 @@ func HandleGitHubCallback(w http.ResponseWriter, r *http.Request) {
 	client := githubOauthConfig.Client(context.Background(), token)
 	resp, err := client.Get("https://api.github.com/user")
 	if err != nil {
-		logrus.Errorf("failed to get user from github: %s", err.Error())
+		logrus.WithError(err).Error("Failed to get GitHub user")
 		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 		return
 	}
@@ -208,7 +213,7 @@ func HandleGitHubCallback(w http.ResponseWriter, r *http.Request) {
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		logrus.Errorf("failed to read github response body: %s", err.Error())
+		logrus.WithError(err).Error("Failed to read GitHub response body")
 		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 		return
 	}
@@ -221,12 +226,11 @@ func HandleGitHubCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.Unmarshal(body, &githubUser); err != nil {
-		logrus.Errorf("failed to unmarshal github user: %s", err.Error())
+		logrus.WithError(err).Error("Failed to unmarshal GitHub user")
 		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 		return
 	}
 
-	// Create user object using Subject instead of GitHubID
 	user := &core.User{
 		Subject:   fmt.Sprintf("github:%d", githubUser.ID),
 		Login:     githubUser.Login,
@@ -236,13 +240,13 @@ func HandleGitHubCallback(w http.ResponseWriter, r *http.Request) {
 
 	jwtToken, err := createJWT(user)
 	if err != nil {
-		logrus.Errorf("failed to create JWT: %s", err.Error())
+		logrus.WithError(err).Error("Failed to create JWT")
 		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 		return
 	}
 
-	// Redirect to frontend with token
-	http.Redirect(w, r, fmt.Sprintf("/?token=%s", jwtToken), http.StatusTemporaryRedirect)
+	SetSessionCookie(w, r, jwtToken)
+	http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 }
 
 func HandleOIDCLogin(w http.ResponseWriter, r *http.Request) {
@@ -251,26 +255,13 @@ func HandleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Generate random state
-	stateBytes := make([]byte, 16)
-	_, err := rand.Read(stateBytes)
+	state, err := randomHexToken(16)
 	if err != nil {
 		http.Error(w, "Failed to generate state for OIDC login", http.StatusInternalServerError)
 		return
 	}
-	state := hex.EncodeToString(stateBytes)
 
-	// Set state in a cookie
-	http.SetCookie(w, &http.Cookie{
-		Name:     "oidc_state",
-		Value:    state,
-		Path:     "/",
-		Expires:  time.Now().Add(10 * time.Minute), // 10 minutes expiry
-		HttpOnly: true,
-		Secure:   r.Header.Get("X-Forwarded-Proto") == "https",
-		SameSite: http.SameSiteLaxMode,
-	})
-
+	setCookie(w, newCookie(r, oidcStateCookieName, state, time.Now().Add(oauthStateTTL), false))
 	url := oidcOauthConfig.AuthCodeURL(state, oauth2.AccessTypeOffline)
 	http.Redirect(w, r, url, http.StatusTemporaryRedirect)
 }
@@ -281,42 +272,45 @@ func HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !validateStateCookie(w, r, oidcStateCookieName) {
+		http.Error(w, "Invalid OAuth state", http.StatusUnauthorized)
+		return
+	}
+
 	code := r.FormValue("code")
 	if code == "" {
-		logrus.Error("no code in callback")
-		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
+		http.Error(w, "Missing OAuth code", http.StatusBadRequest)
 		return
 	}
 
 	token, err := oidcOauthConfig.Exchange(context.Background(), code)
 	if err != nil {
-		logrus.Errorf("failed to exchange token: %s", err.Error())
+		logrus.WithError(err).Error("Failed to exchange OIDC token")
 		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 		return
 	}
 
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok {
-		logrus.Error("no id_token in token response")
+		logrus.Error("No id_token in OIDC token response")
 		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 		return
 	}
 
 	idToken, err := verifier.Verify(context.Background(), rawIDToken)
 	if err != nil {
-		logrus.Errorf("failed to verify ID token: %s", err.Error())
+		logrus.WithError(err).Error("Failed to verify OIDC ID token")
 		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 		return
 	}
 
 	var claims OIDCClaims
 	if err := idToken.Claims(&claims); err != nil {
-		logrus.Errorf("failed to extract claims from ID token: %s", err.Error())
+		logrus.WithError(err).Error("Failed to extract OIDC claims")
 		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 		return
 	}
 
-	// Create user from OIDC claims
 	user := &core.User{
 		Subject:   claims.Sub,
 		Login:     claims.PreferredUsername,
@@ -324,31 +318,72 @@ func HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		AvatarURL: claims.Picture,
 		Name:      claims.Name,
 	}
-
-	// If preferred_username is not available, use email
 	if user.Login == "" && user.Email != "" {
 		user.Login = user.Email
 	}
 
 	jwtToken, err := createJWT(user)
 	if err != nil {
-		logrus.Errorf("failed to create JWT: %s", err.Error())
+		logrus.WithError(err).Error("Failed to create JWT")
 		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 		return
 	}
 
-	// Redirect to frontend with token
-	http.Redirect(w, r, fmt.Sprintf("/?token=%s", jwtToken), http.StatusTemporaryRedirect)
+	SetSessionCookie(w, r, jwtToken)
+	http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
+}
+
+func SetSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
+	setCookie(w, newCookie(r, SessionCookieName(), token, time.Now().Add(sessionDuration), false))
+}
+
+func ClearSessionCookie(w http.ResponseWriter, r *http.Request) {
+	setCookie(w, newCookie(r, SessionCookieName(), "", time.Unix(0, 0), true))
+}
+
+func SessionCookieName() string {
+	if value := strings.TrimSpace(os.Getenv("SESSION_COOKIE_NAME")); value != "" {
+		return value
+	}
+	return defaultSessionCookieName
+}
+
+func AllowBearerAuth() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_BEARER_AUTH")), "true")
+}
+
+func TokenFromRequest(r *http.Request) (string, error) {
+	if cookie, err := r.Cookie(SessionCookieName()); err == nil && strings.TrimSpace(cookie.Value) != "" {
+		return cookie.Value, nil
+	}
+
+	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+	if authHeader == "" {
+		return "", fmt.Errorf("authentication session is required")
+	}
+	if !AllowBearerAuth() {
+		return "", fmt.Errorf("bearer authentication is disabled")
+	}
+
+	parts := strings.SplitN(authHeader, " ", 2)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "bearer") {
+		return "", fmt.Errorf("authorization header format must be Bearer {token}")
+	}
+	if strings.TrimSpace(parts[1]) == "" {
+		return "", fmt.Errorf("bearer token is required")
+	}
+	return strings.TrimSpace(parts[1]), nil
 }
 
 func createJWT(user *core.User) (string, error) {
 	claims := AppClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   user.Subject,
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour * 24 * 7)), // 1 week
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(sessionDuration)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 		},
 		Login:     user.Login,
+		Email:     user.Email,
 		AvatarURL: user.AvatarURL,
 		Name:      user.Name,
 	}
@@ -364,7 +399,6 @@ func ParseJWT(tokenString string) (*AppClaims, error) {
 		}
 		return jwtSecret, nil
 	})
-
 	if err != nil {
 		return nil, err
 	}
@@ -374,4 +408,80 @@ func ParseJWT(tokenString string) (*AppClaims, error) {
 	}
 
 	return nil, fmt.Errorf("invalid token")
+}
+
+func validateStateCookie(w http.ResponseWriter, r *http.Request, cookieName string) bool {
+	defer setCookie(w, newCookie(r, cookieName, "", time.Unix(0, 0), true))
+
+	queryState := strings.TrimSpace(r.FormValue("state"))
+	if queryState == "" {
+		return false
+	}
+
+	cookie, err := r.Cookie(cookieName)
+	if err != nil || strings.TrimSpace(cookie.Value) == "" {
+		return false
+	}
+
+	return subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(queryState)) == 1
+}
+
+func newCookie(r *http.Request, name, value string, expires time.Time, clear bool) *http.Cookie {
+	cookie := &http.Cookie{
+		Name:     name,
+		Value:    value,
+		Path:     "/",
+		Expires:  expires,
+		HttpOnly: true,
+		Secure:   shouldUseSecureCookies(r),
+		SameSite: http.SameSiteLaxMode,
+	}
+	if clear {
+		cookie.MaxAge = -1
+	}
+	return cookie
+}
+
+func setCookie(w http.ResponseWriter, cookie *http.Cookie) {
+	http.SetCookie(w, cookie)
+}
+
+func shouldUseSecureCookies(r *http.Request) bool {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("SESSION_COOKIE_SECURE")), "true") {
+		return true
+	}
+	if r != nil {
+		if r.TLS != nil {
+			return true
+		}
+		if strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			return true
+		}
+		if strings.EqualFold(r.Header.Get("X-Forwarded-Scheme"), "https") {
+			return true
+		}
+	}
+
+	for _, origin := range strings.Split(os.Getenv("APP_ALLOWED_ORIGINS"), ",") {
+		if strings.HasPrefix(strings.TrimSpace(origin), "https://") {
+			return true
+		}
+	}
+	return false
+}
+
+func randomToken(size int) (string, error) {
+	b := make([]byte, size)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func randomHexToken(size int) (string, error) {
+	b := make([]byte, size)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
 }
