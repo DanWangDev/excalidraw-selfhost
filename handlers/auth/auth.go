@@ -246,7 +246,7 @@ func HandleGitHubCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	SetSessionCookie(w, r, jwtToken)
-	http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
+	http.Redirect(w, r, loginRedirectTarget(jwtToken), http.StatusTemporaryRedirect)
 }
 
 func HandleOIDCLogin(w http.ResponseWriter, r *http.Request) {
@@ -330,7 +330,7 @@ func HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	SetSessionCookie(w, r, jwtToken)
-	http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
+	http.Redirect(w, r, loginRedirectTarget(jwtToken), http.StatusTemporaryRedirect)
 }
 
 func SetSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
@@ -350,6 +350,10 @@ func SessionCookieName() string {
 
 func AllowBearerAuth() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_BEARER_AUTH")), "true")
+}
+
+func RedirectWithTokenCompatibility() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("AUTH_REDIRECT_WITH_TOKEN")), "true")
 }
 
 func TokenFromRequest(r *http.Request) (string, error) {
@@ -484,4 +488,11 @@ func randomHexToken(size int) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
+}
+
+func loginRedirectTarget(token string) string {
+	if RedirectWithTokenCompatibility() {
+		return "/?token=" + token
+	}
+	return "/"
 }
