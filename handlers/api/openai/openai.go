@@ -17,17 +17,28 @@ import (
 var (
 	openaiAPIKey  string
 	openaiBaseURL string
+	openaiEnabled bool
 )
 
 func Init() {
 	openaiAPIKey = os.Getenv("OPENAI_API_KEY")
 	openaiBaseURL = os.Getenv("OPENAI_BASE_URL")
+	openaiEnabled = os.Getenv("ENABLE_OPENAI_PROXY") == "true"
 	if openaiBaseURL == "" {
 		openaiBaseURL = "https://api.openai.com" // Default value
 	}
-	if openaiAPIKey == "" {
-		log.Println("WARNING: OPENAI_API_KEY environment variable not set. OpenAI proxy will not work.")
+	if !openaiEnabled {
+		log.Println("INFO: OpenAI proxy is disabled. Set ENABLE_OPENAI_PROXY=true to mount the proxy route.")
+		return
 	}
+	if openaiAPIKey == "" {
+		log.Println("WARNING: OPENAI_API_KEY environment variable not set. OpenAI proxy route will remain disabled.")
+		openaiEnabled = false
+	}
+}
+
+func Enabled() bool {
+	return openaiEnabled && openaiAPIKey != ""
 }
 
 // Structures for OpenAI compatibility
@@ -131,11 +142,13 @@ func HandleChatCompletion() http.HandlerFunc {
 			return
 		}
 
+		r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+
 		// Read the original request body
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
-			render.Status(r, http.StatusInternalServerError)
-			render.JSON(w, r, map[string]string{"error": "Failed to read request body"})
+			render.Status(r, http.StatusRequestEntityTooLarge)
+			render.JSON(w, r, map[string]string{"error": "Request body is too large"})
 			return
 		}
 		defer r.Body.Close()

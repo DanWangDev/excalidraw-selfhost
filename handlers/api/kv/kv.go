@@ -14,6 +14,8 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+const maxCanvasBodySize = 10 << 20
+
 func HandleListCanvases(store stores.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		claims, ok := r.Context().Value(middleware.ClaimsContextKey).(*auth.AppClaims)
@@ -95,14 +97,15 @@ func HandleSaveCanvas(store stores.Store) http.HandlerFunc {
 			return
 		}
 
+		r.Body = http.MaxBytesReader(w, r.Body, maxCanvasBodySize)
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			logrus.WithFields(logrus.Fields{
 				"error": err,
 				"key":   key,
-			}).Error("Failed to read request body")
-			render.Status(r, http.StatusInternalServerError)
-			render.JSON(w, r, map[string]string{"error": "Failed to read request body"})
+			}).Warn("Failed to read request body")
+			render.Status(r, http.StatusRequestEntityTooLarge)
+			render.JSON(w, r, map[string]string{"error": "Request body is too large"})
 			return
 		}
 		defer r.Body.Close()

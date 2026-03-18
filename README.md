@@ -53,6 +53,12 @@ docker compose up -d
 
 The server will start, and you can access the application at `http://localhost:3002`.
 
+## Security Hardening
+
+Use the hardened deployment baseline in [docs/security-hardening.md](docs/security-hardening.md) for any internet-accessible instance.
+
+The sample configs and example environment files in this repository are starting points, not production-safe secrets. Replace every placeholder, keep the origin service behind Cloudflare Tunnel, and do not expose the app port directly to the public internet.
+
 
 <!-- Summary Folded -->
 <details>

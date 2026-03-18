@@ -4,8 +4,8 @@ services:
   netpod:
     image: busybox:latest
     ports:
-      - "5556:5556"  # Dex
-      - "3002:3002"  # Excalidraw
+      - "127.0.0.1:5556:5556"  # Dex
+      - "127.0.0.1:3002:3002"  # Excalidraw
     command: ["sleep", "infinity"]
     networks:
       - excalidraw-network
@@ -18,11 +18,12 @@ services:
       - ./config/dex.config.yaml:/etc/dex/config.yaml
     environment:
       - OIDC_REDIRECT_URL=${OIDC_REDIRECT_URL:-http://localhost:3002/auth/callback}
-      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-excalidraw-secret}
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-replace_me}
       - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-excalidraw}
       - OIDC_ISSUER=${OIDC_ISSUER:-http://localhost:5556}
+      - DEX_ALLOWED_ORIGIN=${DEX_ALLOWED_ORIGIN:-http://localhost:3002}
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
-      - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-your_secure_password}
+      - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-replace_me}
       - ADMIN_EMAIL=${ADMIN_EMAIL:-admin@example.com}
       - ADMIN_USER_ID=${ADMIN_USER_ID:-'admin1234'}
     command: ["dex", "serve", "/etc/dex/config.yaml"]
@@ -35,10 +36,13 @@ services:
     network_mode: service:netpod
 
   excalidraw:
-    image: ghcr.io/betterandbetterii/excalidraw-full:latest
+    build:
+      context: .
+      dockerfile: excalidraw-complete.Dockerfile
+    environment:
+      - DATA_SOURCE_NAME=/root/data/excalidraw.db
     volumes:
       - ./data:/root/data
-      - ./excalidraw.db:/root/excalidraw.db:Z
       - ./.env:/root/.env
     depends_on:
       dex:

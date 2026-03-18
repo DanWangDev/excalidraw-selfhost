@@ -2,10 +2,13 @@ version: '3.8'
 
 services:
   excalidraw:
-    image: ghcr.io/betterandbetterii/excalidraw-full:latest
+    build:
+      context: .
+      dockerfile: excalidraw-complete.Dockerfile
+    environment:
+      - DATA_SOURCE_NAME=/root/data/excalidraw.db
     ports:
-      - "3002:3002"
+      - "127.0.0.1:3002:3002"
     volumes:
       - ./data:/root/data
-      - ./excalidraw.db:/root/excalidraw.db:Z
       - ./.env:/root/.env

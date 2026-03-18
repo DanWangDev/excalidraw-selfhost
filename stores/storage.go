@@ -19,6 +19,9 @@ type Store interface {
 
 func GetStore() Store {
 	storageType := os.Getenv("STORAGE_TYPE")
+	if storageType == "" {
+		storageType = "sqlite"
+	}
 	var store Store
 
 	storageField := logrus.Fields{
@@ -26,6 +29,9 @@ func GetStore() Store {
 	}
 
 	switch storageType {
+	case "memory":
+		store = memory.NewStore()
+		storageField["storageType"] = "in-memory"
 	case "filesystem":
 		basePath := os.Getenv("LOCAL_STORAGE_PATH")
 		if basePath == "" {
@@ -48,8 +54,7 @@ func GetStore() Store {
 		storageField["bucketName"] = bucketName
 		store = aws.NewStore(bucketName)
 	default:
-		store = memory.NewStore()
-		storageField["storageType"] = "in-memory"
+		logrus.Fatalf("Unsupported STORAGE_TYPE %q", storageType)
 	}
 	logrus.WithFields(storageField).Info("Use storage")
 	return store
