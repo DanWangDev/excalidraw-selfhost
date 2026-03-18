@@ -1,5 +1,5 @@
 # 前端构建阶段
-FROM --platform=$BUILDPLATFORM node:18 AS frontend-builder
+FROM node:18 AS frontend-builder
 WORKDIR /app
 # 复制 excalidraw 子模块
 COPY excalidraw/ ./excalidraw/
@@ -7,7 +7,7 @@ COPY excalidraw/ ./excalidraw/
 RUN cd excalidraw && npm install -g pnpm && pnpm install && cd excalidraw-app && DISABLE_VITE_CHECKER=true pnpm build:app:docker
 
 # 后端构建阶段
-FROM --platform=$BUILDPLATFORM golang:alpine AS backend-builder
+FROM golang:alpine AS backend-builder
 RUN apk update && apk add --no-cache git
 WORKDIR /app
 ARG TARGETOS
@@ -23,7 +23,7 @@ COPY --from=frontend-builder /app/excalidraw/excalidraw-app/build ./frontend/
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -ldflags="-s -w" -o main .
 
 # 最终运行镜像
-FROM --platform=$TARGETPLATFORM alpine:latest
+FROM alpine:latest
 RUN apk --no-cache add ca-certificates
 WORKDIR /root/
 # 复制后端二进制文件（已包含嵌入的前端文件）
